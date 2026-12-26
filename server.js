@@ -90,13 +90,57 @@ const isOrgMember = async (req, res, next) => {
     };
 };
 
+const isBoardMember = async (req, res, next) => {
+    try {
+        const userId = req.userId;
+        const boardId = req.params.boardId;
+
+        if (!mongoose.isObjectIdOrHexString(boardId)) {
+            return res.status(400).json({
+                message: "Invalid board ID"
+            });
+}
+        const board = await Board.findOne({
+            _id: boardId
+        });
+
+        if(!board) {
+            return res.status(404).json({
+                message: "No board exists."
+            });
+        };
+
+        const orgId = board.org;
+
+        const organization = await Organisation.findOne({
+            _id: orgId,
+            members: userId
+        });
+
+        if(!organization) {
+            return res.status(404).json({
+                message: "Organization not found or user is not a member"
+            });
+        };
+
+        req.organization = organization;
+        req.board = board;
+        next();
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Internal server error"
+        });
+    };
+};
+
 const isOrgAdmin = (req, res, next) => {
     try {
         const isAdmin = req.organization.admin.some(id => id.toString() === req.userId);
 
         if (!isAdmin) {
             return res.status(403).json({
-                message: "User is not Admin"
+                message: "User is not an admin"
             });
         };
 
@@ -108,6 +152,7 @@ const isOrgAdmin = (req, res, next) => {
         })
     }
 };
+
 // Database 
 
 const userSchema = new mongoose.Schema({
@@ -235,7 +280,7 @@ app.post("/login", async (req, res) => {
             typeof password !== "string" ||
             !password.trim() 
         ) {
-            return res.status(401).json({
+            return res.status(400).json({
                 message: "Invalid username or password"
             });
         };
@@ -246,7 +291,7 @@ app.post("/login", async (req, res) => {
 
         if (!user) {
             return res.status(401).json({
-                message: "Invalid username"
+                message: "Invalid username or password"
             });
         };
 
@@ -257,7 +302,7 @@ app.post("/login", async (req, res) => {
 
         if (!isPassword) {
             return res.status(401).json({
-                message: "Invalid password"
+                message: "Invalid username or password"
             });
         };
 
@@ -268,7 +313,7 @@ app.post("/login", async (req, res) => {
         );
 
         res.status(200).json({
-            message: "Login succesfull",
+            message: "Login successful",
             token
         });
     } catch (error) {
@@ -385,8 +430,7 @@ app.patch("/organizations/:orgId", isAuthenticated, isOrgMember, isOrgAdmin, asy
         res.status(500).json({
             message: "Internal server error"
         });
-    }
-
+    };
 });
 app.delete("/organizations/:orgId", isAuthenticated, isOrgMember, isOrgAdmin, async (req, res) => {
     try {
@@ -464,12 +508,12 @@ app.post("/organizations/:orgId/members", isAuthenticated, isOrgMember, isOrgAdm
 
         if (!result.modifiedCount) {
             return res.status(409).json({
-                message: "User already a member"
+                message: "User is already a member"
             });
         };
 
         res.status(201).json({
-            message: "Memeber added succesfully"
+            message: "Member added successfully"
         })
     } catch (error) {
         console.error(error);
@@ -495,7 +539,7 @@ app.delete("/organizations/:orgId/members/:memberId", isAuthenticated, isOrgMemb
         
         if (memberAdmin) {
             return res.status(403).json({
-                message: "Member is admin"
+                message: "Member is an admin"
             });
         };
         
@@ -582,5 +626,60 @@ app.get("/organizations/:orgId/boards", isAuthenticated, isOrgMember, async (req
     };
 });
 
+app.get("/boards/:boardId", isAuthenticated, isBoardMember, (req, res) => {
+    res.status(200).json({
+        board: req.board
+    });
+});
+app.patch("/boards/:boardId", isAuthenticated, isBoardMember, isOrgAdmin, async (req, res) => {
+    try {
+        const { boardName } = req.body ?? {};
+
+        if (boardName !== undefined) {
+            if (typeof boardName !== "string" ||
+                !boardName.trim()
+            ) {
+                return res.status(400).json({
+                    message: "Invalid Board Name"
+                });
+            };
+            req.board.boardName = boardName.trim();
+
+            await req.board.save();
+
+            res.status(200).json({
+                message: "Board Name updated succesfully"
+            });
+
+        } else {
+            return res.status(400).json({
+                message: "No field to update"
+            });
+        };
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Internal server error"
+        });
+    }
+});
+app.delete("/boards/:boardId", isAuthenticated, isBoardMember, isOrgAdmin, async (req, res) => {
+    try {
+        await Task.deleteMany({
+            board: req.board._id
+        });
+
+        await req.board.deleteOne();
+
+        res.status(200).json({
+            message: "Deleted succesfully"
+        });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Internal server error"
+        });
+    };
+});
 
 startServer();

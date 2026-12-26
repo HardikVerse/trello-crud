@@ -10,6 +10,11 @@ const JWT_SECRET = process.env.JWT_SECRET;
 
 app.use(express.json());
 
+if (!JWT_SECRET) {
+    console.error("JWT_SECRET is missing");
+    process.exit(1);
+};
+
 const startServer = async () => {
     try {
         await mongoose.connect("mongodb://127.0.0.1:27017/trello");
@@ -99,14 +104,14 @@ const isBoardMember = async (req, res, next) => {
             return res.status(400).json({
                 message: "Invalid board ID"
             });
-}
+        }
         const board = await Board.findOne({
             _id: boardId
         });
 
         if(!board) {
             return res.status(404).json({
-                message: "No board exists."
+                message: "Board not found"
             });
         };
 
@@ -119,13 +124,69 @@ const isBoardMember = async (req, res, next) => {
 
         if(!organization) {
             return res.status(404).json({
-                message: "Organization not found or user is not a member"
+                message: "Board not found"
             });
         };
 
         req.organization = organization;
         req.board = board;
+
         next();
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Internal server error"
+        });
+    };
+};
+
+const isTaskMember = async (req, res, next) => {
+    try {
+        const userId = req.userId;
+        const taskId = req.params.taskId;
+
+        if(!mongoose.isObjectIdOrHexString(taskId)) {
+            return res.status(400).json({
+                message: "Invalid task ID"
+            });
+        };
+
+        const task = await Task.findOne({
+            _id: taskId
+        });
+
+        if(!task) {
+            return res.status(404).json({
+                message: "Task not found"
+            });
+        };
+
+        const board = await Board.findOne({
+            _id: task.board
+        });
+
+        if (!board) {
+            return res.status(404).json({
+                message: "Task not found"
+            });
+        };
+
+        const organization = await Organisation.findOne({
+            _id: board.org,
+            members: userId
+        });
+
+        if(!organization) {
+            return res.status(404).json({
+                message: "Task not found"
+            });
+        };
+
+        req.organization = organization;
+        req.board = board;
+        req.task = task;
+        next();
+
     } catch (error) {
         console.error(error);
         res.status(500).json({
@@ -682,4 +743,119 @@ app.delete("/boards/:boardId", isAuthenticated, isBoardMember, isOrgAdmin, async
     };
 });
 
+app.post("/boards/:boardId/tasks", isAuthenticated, isBoardMember, async (req, res) => {
+    try {
+        const { taskName } = req.body ?? {};
+
+        if (typeof taskName !== "string" ||
+            !taskName.trim()
+        ) {
+            return res.status(400).json({
+                message: "Invalid task"
+            });
+        };
+
+        const normalizedTask = taskName.trim();
+
+        const newTask = await Task.create({
+            taskName: normalizedTask,
+            board: req.board._id
+        });
+
+        res.status(201).json({
+            task: newTask
+        });
+    } catch(error) {
+        console.error(error);
+        return res.status(500).json({
+            message: "Internal server error"
+        });
+    };
+});
+app.get("/boards/:boardId/tasks", isAuthenticated, isBoardMember, async (req, res) => {
+    try {
+        const tasks = await Task.find({
+            board: req.board._id
+        });
+
+        res.status(200).json({
+            tasks
+        });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Internal server error"
+        });  
+    };
+});
+
+app.get("/tasks/:taskId", isAuthenticated, isTaskMember, async(req, res) => {
+    res.status(200).json({
+        task: req.task
+    })
+});
+
+app.patch("/tasks/:taskId", isAuthenticated, isTaskMember, async(req, res) => {
+    try {
+        const { taskName, status } = req.body ?? {};
+        const updates = {};
+        const validStatuses = ["up_next", "in_progress", "done"];
+
+        if (taskName !== undefined) {
+            if (typeof taskName !== "string" || 
+                !taskName.trim()
+            ) {
+                return res.status(400).json({
+                    message: "Invalid task name"
+                });
+            };
+
+            updates.taskName = taskName.trim();
+        };
+
+        if (status !== undefined) {
+            if(!validStatuses.includes(status)) {
+                return res.status(400).json({
+                    message: "Invalid task status"
+                });
+            };
+
+            updates.status = status;
+        };
+
+        if (Object.keys(updates).length === 0) {
+            return res.status(400).json({
+                message: "No fields to update"
+            });
+        };
+
+        Object.assign(req.task, updates);
+        
+        await req.task.save();
+
+        res.status(200).json({
+            message: "Task updated succesfully",
+            task: req.task
+        });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Internal server error"
+        });  
+    };
+});
+
+app.delete("/tasks/:taskId", isAuthenticated, isTaskMember, isOrgAdmin, async (req, res) => {
+    try {
+        await req.task.deleteOne();
+        res.status(200).json({
+            message: "Task deleted succesfully"
+        });      
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Internal server error"
+        });
+    };
+});
 startServer();
